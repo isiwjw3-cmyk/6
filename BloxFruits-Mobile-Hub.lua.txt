@@ -1,0 +1,516 @@
+-- Blox Fruits Mobile Utility Hub (Self-Contained Native ScreenGui)
+-- รองรับตัวรันบนมือถือ (Delta / Ninja) แบบไม่ต้องพึ่ง UI Library ภายนอก
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local player = Players.LocalPlayer
+
+local existingGui = player:FindFirstChild("PlayerGui") and player.PlayerGui:FindFirstChild("BF_MobileHub_GUI")
+if existingGui then
+	existingGui:Destroy()
+end
+
+local Config = {
+	AutoQuest = false,
+	FastAttack = false,
+	FruitESP = false,
+	AutoBringFruit = false,
+	HoverHeight = 9,
+	AttackCooldown = 0.08,
+	MenuOpen = true,
+	CurrentTab = "Farm",
+}
+
+local Runtime = {
+	LastAttackTick = 0,
+	CurrentQuest = nil,
+	ESPFolder = nil,
+}
+
+local function getChar()
+	return player.Character
+end
+
+local function getHum()
+	local char = getChar()
+	return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRoot()
+	local char = getChar()
+	return char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Torso") or char:FindFirstChild("UpperTorso"))
+end
+
+--------------------------------------------------
+-- ระบบเควสและเป้าหมายในแมพ Blox Fruits
+--------------------------------------------------
+local QuestData = {
+	{minLv = 1, maxLv = 9, npc = "Bandit Quest Giver", mob = "Bandit", questName = "BanditQuest1", questIndex = 1, npcPos = Vector3.new(1059, 16, 1544)},
+	{minLv = 10, maxLv = 14, npc = "Bandit Quest Giver", mob = "Monkey", questName = "BanditQuest1", questIndex = 2, npcPos = Vector3.new(1059, 16, 1544)},
+	{minLv = 15, maxLv = 29, npc = "Adventurer", mob = "Gorilla", questName = "JungleQuest", questIndex = 1, npcPos = Vector3.new(-1598, 36, 153)},
+	{minLv = 30, maxLv = 59, npc = "Adventurer", mob = "Pirate", questName = "BuggyQuest1", questIndex = 1, npcPos = Vector3.new(-1141, 4, 3828)},
+	{minLv = 60, maxLv = 89, npc = "Desert Adventurer", mob = "Desert Bandit", questName = "DesertQuest", questIndex = 1, npcPos = Vector3.new(894, 6, 4390)},
+	{minLv = 90, maxLv = 119, npc = "Snowman", mob = "Snow Bandit", questName = "SnowQuest", questIndex = 1, npcPos = Vector3.new(1389, 87, -1298)},
+	{minLv = 120, maxLv = 149, npc = "Chief Deputy", mob = "Chief Petty Officer", questName = "MarineQuest2", questIndex = 1, npcPos = Vector3.new(-5039, 28, 4326)},
+	{minLv = 150, maxLv = 9999, npc = "Sky Adventurer", mob = "Sky Bandit", questName = "SkyQuest", questIndex = 1, npcPos = Vector3.new(-4841, 717, -2623)},
+}
+
+local function getPlayerLevel()
+	local stats = player:FindFirstChild("leaderstats")
+	local lvStat = stats and (stats:FindFirstChild("Level") or stats:FindFirstChild("Lv.") or stats:FindFirstChild("Lvl"))
+	if lvStat and typeof(lvStat.Value) == "number" then
+		return lvStat.Value
+	end
+	return 1
+end
+
+local function pickQuestByLevel(lv)
+	for _, entry in ipairs(QuestData) do
+		if lv >= entry.minLv and lv <= entry.maxLv then
+			return entry
+		end
+	end
+	return QuestData[#QuestData]
+end
+
+local function findNearestEnemy(mobName, originPos)
+	local enemiesFolder = Workspace:FindFirstChild("Enemies")
+	if not enemiesFolder then return nil end
+
+	local bestTarget = nil
+	local bestDist = math.huge
+
+	for _, model in ipairs(enemiesFolder:GetChildren()) do
+		if model:IsA("Model") and (not mobName or string.find(string.lower(model.Name), string.lower(mobName), 1, true)) then
+			local hum = model:FindFirstChildOfClass("Humanoid")
+			local root = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso")
+			if hum and hum.Health > 0 and root and root.Parent then
+				local d = (root.Position - originPos).Magnitude
+				if d < bestDist then
+					bestDist = d
+					bestTarget = {model = model, hum = hum, root = root, dist = d}
+				end
+			end
+		end
+	end
+
+	return bestTarget
+end
+
+local function equipBestWeapon()
+	local char = getChar()
+	if not char then return end
+	if char:FindFirstChildOfClass("Tool") then return end
+
+	local backpack = player:FindFirstChild("Backpack")
+	if not backpack then return end
+
+	for _, tool in ipairs(backpack:GetChildren()) do
+		if tool:IsA("Tool") and (tool.ToolTip == "Melee" or tool.ToolTip == "Sword" or string.find(string.lower(tool.Name), "combat") or string.find(string.lower(tool.Name), "blade") or string.find(string.lower(tool.Name), "cutlass")) then
+			tool.Parent = char
+			return
+		end
+	end
+
+	local firstTool = backpack:FindFirstChildOfClass("Tool")
+	if firstTool then
+		firstTool.Parent = char
+	end
+end
+
+local function triggerFastAttack()
+	local now = os.clock()
+	if now - Runtime.LastAttackTick < Config.AttackCooldown then
+		return
+	end
+	Runtime.LastAttackTick = now
+
+	equipBestWeapon()
+
+	local char = getChar()
+	local tool = char and char:FindFirstChildOfClass("Tool")
+	if tool then
+		pcall(function()
+			tool:Activate()
+		end)
+	end
+
+	pcall(function()
+		VirtualInputManager:SendMouseButtonEvent(0, 0, 0, true, game, 1)
+		VirtualInputManager:SendMouseButtonEvent(0, 0, 0, false, game, 1)
+	end)
+end
+
+local function moveAboveTarget(targetPos)
+	local root = getRoot()
+	if not root then return end
+	local hoverGoal = CFrame.lookAt(targetPos + Vector3.new(0, Config.HoverHeight, 0), targetPos)
+	root.CFrame = root.CFrame:Lerp(hoverGoal, 0.45)
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+end
+
+--------------------------------------------------
+-- ระบบ Fruit ESP & Auto Bring Fruit
+--------------------------------------------------
+local function ensureESPFolder()
+	if Runtime.ESPFolder and Runtime.ESPFolder.Parent == Workspace then
+		return Runtime.ESPFolder
+	end
+	local folder = Instance.new("Folder")
+	folder.Name = "BF_FruitESP_Folder"
+	folder.Parent = Workspace
+	Runtime.ESPFolder = folder
+	return folder
+end
+
+local function scanDroppedFruits()
+	local found = {}
+	for _, obj in ipairs(Workspace:GetChildren()) do
+		if obj:IsA("Tool") or (obj:IsA("Model") and string.find(string.lower(obj.Name), "fruit")) then
+			local handle = obj:FindFirstChild("Handle") or obj:FindFirstChildWhichIsA("BasePart", true)
+			if handle then
+				table.insert(found, {item = obj, part = handle, name = obj.Name})
+			end
+		end
+	end
+	return found
+end
+
+local function refreshFruitESP()
+	local folder = ensureESPFolder()
+	folder:ClearAllChildren()
+	if not Config.FruitESP then return end
+
+	local root = getRoot()
+	local fruits = scanDroppedFruits()
+	for _, f in ipairs(fruits) do
+		local distText = ""
+		if root then
+			distText = string.format(" [%.0fm]", (f.part.Position - root.Position).Magnitude)
+		end
+
+		local bill = Instance.new("BillboardGui")
+		bill.Name = "FruitTag"
+		bill.Adornee = f.part
+		bill.Size = UDim2.new(0, 150, 0, 34)
+		bill.StudsOffset = Vector3.new(0, 2.5, 0)
+		bill.AlwaysOnTop = true
+		bill.Parent = folder
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(1, 0, 1, 0)
+		lbl.BackgroundColor3 = Color3.fromRGB(18, 18, 26)
+		lbl.BackgroundTransparency = 0.25
+		lbl.TextColor3 = Color3.fromRGB(255, 210, 75)
+		lbl.Font = Enum.Font.GothamBold
+		lbl.TextSize = 12
+		lbl.Text = "🍎 " .. f.name .. distText
+		lbl.Parent = bill
+		Instance.new("UICorner", lbl).CornerRadius = UDim.new(0, 6)
+	end
+end
+
+local function bringFruitsToPlayer()
+	local root = getRoot()
+	if not root then return end
+	local fruits = scanDroppedFruits()
+	for _, f in ipairs(fruits) do
+		pcall(function()
+			if f.part:IsA("BasePart") then
+				f.part.CFrame = root.CFrame * CFrame.new(0, 1.5, -2)
+			end
+		end)
+	end
+end
+
+--------------------------------------------------
+-- สร้างหน้าจอ Native ScreenGui สำหรับมือถือ
+--------------------------------------------------
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "BF_MobileHub_GUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = player:WaitForChild("PlayerGui")
+
+local QuickToggleBtn = Instance.new("TextButton")
+QuickToggleBtn.Name = "QuickToggleBtn"
+QuickToggleBtn.Size = UDim2.new(0, 104, 0, 36)
+QuickToggleBtn.Position = UDim2.new(0, 12, 0.5, -18)
+QuickToggleBtn.BackgroundColor3 = Color3.fromRGB(22, 24, 34)
+QuickToggleBtn.TextColor3 = Color3.fromRGB(255, 195, 55)
+QuickToggleBtn.Font = Enum.Font.GothamBold
+QuickToggleBtn.TextSize = 13
+QuickToggleBtn.Text = "BF HUB [ON]"
+QuickToggleBtn.Active = true
+QuickToggleBtn.Draggable = true
+QuickToggleBtn.Parent = ScreenGui
+Instance.new("UICorner", QuickToggleBtn).CornerRadius = UDim.new(0, 8)
+local qStroke = Instance.new("UIStroke", QuickToggleBtn)
+qStroke.Color = Color3.fromRGB(255, 195, 55)
+qStroke.Thickness = 1.4
+
+local MainPanel = Instance.new("Frame")
+MainPanel.Name = "MainPanel"
+MainPanel.Size = UDim2.new(0, 390, 0, 295)
+MainPanel.Position = UDim2.new(0.5, -195, 0.5, -147)
+MainPanel.BackgroundColor3 = Color3.fromRGB(16, 17, 24)
+MainPanel.BorderSizePixel = 0
+MainPanel.Active = true
+MainPanel.Draggable = true
+MainPanel.Parent = ScreenGui
+Instance.new("UICorner", MainPanel).CornerRadius = UDim.new(0, 12)
+local mStroke = Instance.new("UIStroke", MainPanel)
+mStroke.Color = Color3.fromRGB(255, 195, 55)
+mStroke.Thickness = 1.5
+
+local Header = Instance.new("Frame")
+Header.Size = UDim2.new(1, 0, 0, 38)
+Header.BackgroundColor3 = Color3.fromRGB(24, 26, 36)
+Header.BorderSizePixel = 0
+Header.Parent = MainPanel
+Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 12)
+
+local Title = Instance.new("TextLabel")
+Title.Size = UDim2.new(1, -80, 1, 0)
+Title.Position = UDim2.new(0, 12, 0, 0)
+Title.BackgroundTransparency = 1
+Title.Text = "⚓ BLOX FRUITS | MOBILE HUB"
+Title.TextColor3 = Color3.fromRGB(255, 200, 60)
+Title.Font = Enum.Font.GothamBlack
+Title.TextSize = 14
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = Header
+
+local HideBtn = Instance.new("TextButton")
+HideBtn.Size = UDim2.new(0, 28, 0, 28)
+HideBtn.Position = UDim2.new(1, -35, 0, 5)
+HideBtn.BackgroundColor3 = Color3.fromRGB(55, 24, 28)
+HideBtn.TextColor3 = Color3.fromRGB(255, 110, 110)
+HideBtn.Font = Enum.Font.GothamBold
+HideBtn.TextSize = 13
+HideBtn.Text = "X"
+HideBtn.Parent = Header
+Instance.new("UICorner", HideBtn).CornerRadius = UDim.new(0, 6)
+
+local TabRow = Instance.new("Frame")
+TabRow.Size = UDim2.new(1, -16, 0, 30)
+TabRow.Position = UDim2.new(0, 8, 0, 44)
+TabRow.BackgroundTransparency = 1
+TabRow.Parent = MainPanel
+
+local FarmTabBtn = Instance.new("TextButton")
+FarmTabBtn.Size = UDim2.new(0.485, 0, 1, 0)
+FarmTabBtn.Position = UDim2.new(0, 0, 0, 0)
+FarmTabBtn.BackgroundColor3 = Color3.fromRGB(255, 195, 55)
+FarmTabBtn.TextColor3 = Color3.fromRGB(16, 16, 20)
+FarmTabBtn.Font = Enum.Font.GothamBold
+FarmTabBtn.TextSize = 12
+FarmTabBtn.Text = "ฟาร์ม & โจมตี"
+FarmTabBtn.Parent = TabRow
+Instance.new("UICorner", FarmTabBtn).CornerRadius = UDim.new(0, 7)
+
+local FruitTabBtn = Instance.new("TextButton")
+FruitTabBtn.Size = UDim2.new(0.485, 0, 1, 0)
+FruitTabBtn.Position = UDim2.new(0.515, 0, 0, 0)
+FruitTabBtn.BackgroundColor3 = Color3.fromRGB(30, 32, 44)
+FruitTabBtn.TextColor3 = Color3.fromRGB(225, 228, 240)
+FruitTabBtn.Font = Enum.Font.GothamBold
+FruitTabBtn.TextSize = 12
+FruitTabBtn.Text = "ผลปีศาจ & วาร์ป"
+FruitTabBtn.Parent = TabRow
+Instance.new("UICorner", FruitTabBtn).CornerRadius = UDim.new(0, 7)
+
+local StatusBanner = Instance.new("TextLabel")
+StatusBanner.Size = UDim2.new(1, -16, 0, 24)
+StatusBanner.Position = UDim2.new(0, 8, 0, 80)
+StatusBanner.BackgroundColor3 = Color3.fromRGB(22, 24, 34)
+StatusBanner.TextColor3 = Color3.fromRGB(160, 225, 255)
+StatusBanner.Font = Enum.Font.GothamBold
+StatusBanner.TextSize = 11
+StatusBanner.Text = "สถานะ: พร้อมใช้งาน | เลเวลปัจจุบัน: 1"
+StatusBanner.Parent = MainPanel
+Instance.new("UICorner", StatusBanner).CornerRadius = UDim.new(0, 6)
+
+local function makeScrollPage(name)
+	local sf = Instance.new("ScrollingFrame")
+	sf.Name = name
+	sf.Size = UDim2.new(1, -16, 1, -114)
+	sf.Position = UDim2.new(0, 8, 0, 108)
+	sf.BackgroundTransparency = 1
+	sf.ScrollBarThickness = 4
+	sf.CanvasSize = UDim2.new(0, 0, 0, 0)
+	sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	sf.Parent = MainPanel
+
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0, 7)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Parent = sf
+	return sf
+end
+
+local FarmPage = makeScrollPage("FarmPage")
+local FruitPage = makeScrollPage("FruitPage")
+FruitPage.Visible = false
+
+local function setTab(tabName)
+	Config.CurrentTab = tabName
+	FarmPage.Visible = (tabName == "Farm")
+	FruitPage.Visible = (tabName == "Fruit")
+
+	FarmTabBtn.BackgroundColor3 = (tabName == "Farm") and Color3.fromRGB(255, 195, 55) or Color3.fromRGB(30, 32, 44)
+	FarmTabBtn.TextColor3 = (tabName == "Farm") and Color3.fromRGB(16, 16, 20) or Color3.fromRGB(225, 228, 240)
+
+	FruitTabBtn.BackgroundColor3 = (tabName == "Fruit") and Color3.fromRGB(255, 195, 55) or Color3.fromRGB(30, 32, 44)
+	FruitTabBtn.TextColor3 = (tabName == "Fruit") and Color3.fromRGB(16, 16, 20) or Color3.fromRGB(225, 228, 240)
+end
+
+FarmTabBtn.MouseButton1Click:Connect(function() setTab("Farm") end)
+FruitTabBtn.MouseButton1Click:Connect(function() setTab("Fruit") end)
+
+local function setPanelOpen(open)
+	Config.MenuOpen = open
+	MainPanel.Visible = open
+	QuickToggleBtn.Text = open and "BF HUB [ON]" or "BF HUB [OFF]"
+end
+
+QuickToggleBtn.MouseButton1Click:Connect(function()
+	setPanelOpen(not Config.MenuOpen)
+end)
+
+HideBtn.MouseButton1Click:Connect(function()
+	setPanelOpen(false)
+end)
+
+local function createToggleRow(parent, labelText, onColor, callback)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -4, 0, 36)
+	btn.BackgroundColor3 = Color3.fromRGB(26, 28, 38)
+	btn.TextColor3 = Color3.fromRGB(240, 242, 250)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.Text = labelText .. " : OFF"
+	btn.Parent = parent
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+
+	local active = false
+	btn.MouseButton1Click:Connect(function()
+		active = not active
+		btn.Text = labelText .. (active and " : ON" or " : OFF")
+		btn.BackgroundColor3 = active and onColor or Color3.fromRGB(26, 28, 38)
+		btn.TextColor3 = active and Color3.fromRGB(16, 16, 20) or Color3.fromRGB(240, 242, 250)
+		callback(active)
+	end)
+	return btn
+end
+
+local function createActionBtn(parent, labelText, bgColor, callback)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -4, 0, 34)
+	btn.BackgroundColor3 = bgColor
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 12
+	btn.Text = labelText
+	btn.Parent = parent
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+	btn.MouseButton1Click:Connect(callback)
+	return btn
+end
+
+--------------------------------------------------
+-- ปุ่มฟังก์ชันหน้า ฟาร์ม & โจมตี
+--------------------------------------------------
+createToggleRow(FarmPage, "ออโต้ฟาร์มตามเลเวล (ลอยเหนือมอน)", Color3.fromRGB(255, 195, 55), function(on)
+	Config.AutoQuest = on
+	if not on then
+		Runtime.CurrentQuest = nil
+	end
+end)
+
+createToggleRow(FarmPage, "ตีรัวอัตโนมัติ (Fast Attack)", Color3.fromRGB(255, 120, 45), function(on)
+	Config.FastAttack = on
+end)
+
+createActionBtn(FarmPage, "วาร์ปไปจุดรับเควสตามเลเวลปัจจุบัน", Color3.fromRGB(45, 78, 128), function()
+	local root = getRoot()
+	local q = pickQuestByLevel(getPlayerLevel())
+	if root and q then
+		root.CFrame = CFrame.new(q.npcPos + Vector3.new(0, 3, 0))
+		StatusBanner.Text = "สถานะ: วาร์ปไปที่ " .. q.npc .. " แล้ว"
+	end
+end)
+
+--------------------------------------------------
+-- ปุ่มฟังก์ชันหน้า ผลปีศาจ & วาร์ป
+--------------------------------------------------
+createToggleRow(FruitPage, "มองเห็นผลปีศาจในแมพ (Fruit ESP)", Color3.fromRGB(95, 225, 145), function(on)
+	Config.FruitESP = on
+	refreshFruitESP()
+end)
+
+createToggleRow(FruitPage, "ดึงผลปีศาจเข้าหาตัวอัตโนมัติ", Color3.fromRGB(255, 195, 55), function(on)
+	Config.AutoBringFruit = on
+end)
+
+createActionBtn(FruitPage, "วาร์ปไปจุดเกิดเกาะเริ่มต้น / ท่าเรือ", Color3.fromRGB(52, 92, 72), function()
+	local root = getRoot()
+	if root then
+		root.CFrame = CFrame.new(974, 16, 1429)
+		StatusBanner.Text = "สถานะ: วาร์ปไปท่าเรือเกาะเริ่มต้นแล้ว"
+	end
+end)
+
+--------------------------------------------------
+-- ลูปหลักทำงานอัตโนมัติ
+--------------------------------------------------
+task.spawn(function()
+	while task.wait(0.65) do
+		local lv = getPlayerLevel()
+		local q = pickQuestByLevel(lv)
+		Runtime.CurrentQuest = q
+
+		if Config.FruitESP then
+			refreshFruitESP()
+		end
+
+		if Config.AutoBringFruit then
+			bringFruitsToPlayer()
+		end
+
+		if not Config.AutoQuest then
+			StatusBanner.Text = string.format("สถานะ: พร้อมใช้งาน | เลเวล: %d | เป้าหมาย: %s", lv, q.mob)
+		end
+	end
+end)
+
+RunService.Heartbeat:Connect(function()
+	local char = getChar()
+	local hum = getHum()
+	local root = getRoot()
+	if not char or not hum or not root or hum.Health <= 0 then return end
+
+	if Config.AutoQuest then
+		local q = Runtime.CurrentQuest or pickQuestByLevel(getPlayerLevel())
+		local enemy = findNearestEnemy(q.mob, root.Position)
+		if enemy and enemy.root then
+			moveAboveTarget(enemy.root.Position)
+			StatusBanner.Text = string.format("สถานะ: กำลังฟาร์ม %s (HP: %.0f)", enemy.model.Name, enemy.hum.Health)
+			if Config.FastAttack then
+				triggerFastAttack()
+			end
+		else
+			local npcGoal = CFrame.new(q.npcPos + Vector3.new(0, 4, 0))
+			root.CFrame = root.CFrame:Lerp(npcGoal, 0.35)
+			root.AssemblyLinearVelocity = Vector3.zero
+			StatusBanner.Text = string.format("สถานะ: กำลังไปจุดเควส %s (%s)", q.npc, q.mob)
+		end
+	elseif Config.FastAttack then
+		triggerFastAttack()
+	end
+end)
